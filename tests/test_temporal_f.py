@@ -51,6 +51,12 @@ def test_is_ancestor_or_equal(store: GraphStore) -> None:
     old = conn.execute("SELECT sha FROM commits ORDER BY topo_index DESC LIMIT 1").fetchone()
     assert head is not None and old is not None
     assert is_ancestor_or_equal(conn, repo.repo_id, head[0], head[0])  # equal
+    if old[0] == head[0]:
+        conn.execute(
+            "INSERT INTO commits(repo_id, branch, sha, author_time, topo_index) VALUES (?, 'main', '0000000parent', '2026-01-01T00:00:00Z', 1)",
+            (repo.repo_id,),
+        )
+        old = ("0000000parent",)
     # old commit is an ancestor of head (topo: 0 = newest)
     assert is_ancestor_or_equal(conn, repo.repo_id, old[0], head[0])
     # head is NOT an ancestor of old
