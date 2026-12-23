@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# ENKI derived data (rebuildable — never commit)
+*.enki.db
+*.db-wal
+*.db-shm
+.enki/
+indexes/
+
+# Research clones (Phase A) — binaries/data not committed
+research/**/*
+!research/notes/
+!research/notes/**
+
+# Secrets
+*.key
+*.pem
+.env
+secrets.*
+
+# OS
+.DS_Store

@@ -1,0 +1,15 @@
+version: 1
+rrf_k: 60.0
+channel_limits:
+  exact: 10
+  bm25: 50
+  semantic: 50
+channel_weights:
+  exact: 1.2
+  bm25: 1.0
+  semantic: 1.2
+semantic_max_distance: 1.3
+bm25_min_score: 1.0
+max_results: 20
+embedding_model: sentence-transformers/all-MiniLM-L6-v2
+query_classifier_version: rule-v1

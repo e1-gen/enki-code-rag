@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "enki"
+version = "0.1.0"
+description = "Persistent code intelligence + shared agent memory for very large codebases"
+requires-python = ">=3.11"
+dependencies = [
+    "tree-sitter>=0.25,<0.26",
+    "tree-sitter-python>=0.25,<0.26",
+    "tree-sitter-cpp>=0.23,<0.24",
+    "fastembed>=0.9.1",
+    "sqlite-vec>=0.1.9",
+    "numpy",
+    "PyYAML",
+    "mcp>=2",
+    "PyJWT>=2.14.0",
+    "anyio>=4.14.2",
+    "certifi>=2026.10.18",
+    "cryptography>=46.0.7",
+    "pillow>=13.0.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "mypy", "types-PyYAML", "mcp>=2"]
+
+[project.scripts]
+enki = "enki.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["enki*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["tests/fixtures"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
