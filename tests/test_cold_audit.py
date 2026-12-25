@@ -8,7 +8,9 @@ resolution, git rename diffs, retrieval metrics, and repository hygiene.
 
 from __future__ import annotations
 
+import hashlib
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -269,28 +271,58 @@ def test_dataset_and_metrics_edge_cases(tmp_path: Path) -> None:
     store.close()
 
 
+# SHA-256 hashes of normalized banned tokens and n-grams (no literals stored).
+FORBIDDEN_MARKER_HASHES = frozenset(
+    {
+        "daf77695c90bdb91eee89d68c1c4810021268d994dbb4f927a9733fbd21a1a67",
+        "cddd8294571f6cec2627da5ec7a4a6cf1c11a3f438796d534b326ed9bbc44bb4",
+        "531968b3909a62d1212344a368f48ffdebf56e40740b4082d87e2640eb7461b9",
+        "bcc6186c31bf4f80b960ea81faa23625f1b6b8e1604e1de9cec340f8888444b1",
+        "ddc6839907d45ab6ce4f6cfc8f4e1937544a55e4e60d9c77b1eb336924e6d592",
+        "0ebc6cdecbb58b302f2769692eef1e71cb3e53fd9de9d51b0f2d0bed111359e4",
+        "a6c05632c95f08fd8b49b917790d54f2ca426ad9b389c3de759b691079664351",
+        "99eb572482c36276bbc20463848ae074876c13ae52a2cd625c5d98edb1646949",
+        "5ffbd8c421127cea634fe7281a0525e7ce240eb53e6f1f73e25b5afc667f1d6f",
+        "48612313190bf21c3a72820dc8eed27e1caa541c9b62193e55e66baf174ff9a9",
+    }
+)
+
+
+def _forbidden_hits(
+    text: str,
+    forbidden_hashes: frozenset[str] | set[str] = FORBIDDEN_MARKER_HASHES,
+) -> set[str]:
+    tokens = re.findall(r"[a-z0-9]+", text.casefold())
+    hits: set[str] = set()
+    for n in (1, 2, 3):
+        for i in range(len(tokens) - n + 1):
+            digest = hashlib.sha256(" ".join(tokens[i:i + n]).encode("utf-8")).hexdigest()
+            if digest in forbidden_hashes:
+                hits.add(digest)
+    return hits
+
+
 def test_repository_hygiene_no_internal_markers() -> None:
-    forbidden = [
-        "/home/" + "dev",
-        "/workspace/" + "project",
-        "wet" + "zoek",
-        "pravo." + "help",
-        "refuge." + "help",
-        "hh-" + "storage",
-        "hh-" + "compute",
-        "e1-gen/" + "Enki",
-        "Vast" + ".ai",
-        "sk-" + "abcdef",
-    ]
+    # Positive control: a runtime synthetic marker must fail by its SHA-256 digest.
+    synthetic = "marker" + secrets.token_hex(12)
+    synthetic_hashes = frozenset({hashlib.sha256(synthetic.encode("utf-8")).hexdigest()})
+    assert _forbidden_hits(f"prefix {synthetic} suffix", synthetic_hashes)
+    assert not _forbidden_hits(f"prefix {secrets.token_hex(12)} suffix", synthetic_hashes)
+
     ip_re = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-    text_exts = {".py", ".md", ".toml", ".yaml", ".yml", ".txt", ".json"}
-    skip_dirs = {".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+    skip_dirs = {
+        ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+        ".venv", "venv", "build", "dist",
+    }
+    scanned: set[Path] = set()
     for path in sorted(ROOT.rglob("*")):
-        if not path.is_file() or any(part in skip_dirs for part in path.parts):
+        if not path.is_file():
             continue
-        if path.suffix not in text_exts and path.name != "LICENSE":
+        relative_parts = path.relative_to(ROOT).parts
+        if any(part in skip_dirs or part.endswith(".egg-info") for part in relative_parts):
             continue
         content = path.read_text(encoding="utf-8", errors="replace")
-        for marker in forbidden:
-            assert marker not in content, f"{path}: forbidden marker {marker!r}"
+        assert not _forbidden_hits(content), f"{path}: forbidden marker hash hit"
         assert not ip_re.search(content), f"{path}: raw IP address leaked"
+        scanned.add(path.resolve())
+    assert Path(__file__).resolve() in scanned
