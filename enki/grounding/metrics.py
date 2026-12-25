@@ -1,4 +1,4 @@
-"""Grounding metrics (ARCHITECTURE.md §57): unsupported assertion rate,
+"""Grounding metrics: unsupported assertion rate,
 fabricated symbol/file rate, false-premise compliance, % claims with evidence."""
 
 from __future__ import annotations

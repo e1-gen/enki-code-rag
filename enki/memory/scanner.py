@@ -43,19 +43,18 @@ _SECRET_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"),
     re.compile(r"ghp_[A-Za-z0-9]{36}"),
     re.compile(r"(https?://)[^/\s]+:[^@\s]+@"),  # token-in-url
-    # telegram bot tokens: 8249459459:AAH28q...
+    # telegram bot tokens: <digits>:<token>
     re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b"),
-    # label with space: "API key:", "X-Auth-Key:", "Vast.ai API key"
-    re.compile(r"\b(?:api|auth|x-auth|vast(?:\.ai)?)[ -]+(?:key|token|secret)\b\s*[:=]\s*[`'\"\[]?\s*[A-Za-z0-9_.\-]{12,}", re.IGNORECASE),
+    # label with space: "API key:", "X-Auth-Key:"
+    re.compile(r"\b(?:api|auth|x-auth)[ -]+(?:key|token|secret)\b\s*[:=]\s*[`'\"\[]?\s*[A-Za-z0-9_.\-]{12,}", re.IGNORECASE),
     # generic long credential-like values after key/token/secret labels
     re.compile(r"\b(?:key|token|secret|auth)\b\s*[:=]\s*[`'\"\[]?\s*[A-Za-z0-9_.\-]{16,}", re.IGNORECASE),
 ]
 
 _MEMORY_TYPE_RE = re.compile(r"^(feedback|project|ref)_")
 
-# link targets in markdown: [name](file.md), {repo}/CLAUDE.md mentions
+# link targets in markdown: [name](file.md)
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+\.md)\)")
-_REPO_NAME_RE = re.compile(r"\b([a-z0-9][a-z0-9._-]*\.(online|help|nl|com|net))\b|e1-gen/([a-z0-9._-]+)", re.IGNORECASE)
 
 
 def sha256_hex(data: bytes) -> str:
@@ -147,12 +146,20 @@ def scan_memory_dir(
     """
     stats = {"docs": 0, "links": 0, "secret_hits": 0, "errors": 0}
     files: list[Path] = []
+    seen: set[Path] = set()
     dirs: list[Path] = [memory_dir]
     if extra_dirs:
         dirs.extend(extra_dirs)
     for d in dirs:
         if d.exists():
-            files.extend(sorted(p for p in d.rglob("*.md") if ".git" not in p.parts))
+            for p in sorted(d.rglob("*.md")):
+                if ".git" in p.parts:
+                    continue
+                resolved = p.resolve()
+                if resolved in seen:
+                    continue
+                seen.add(resolved)
+                files.append(p)
     for path in files:
         try:
             raw = path.read_text(encoding="utf-8", errors="replace")
@@ -162,7 +169,10 @@ def scan_memory_dir(
         safe, secrets = redact_secrets(raw)
         stats["secret_hits"] += secrets
         frontmatter, body = parse_frontmatter(safe)
-        rel = str(path.relative_to(memory_dir)) if str(path).startswith(str(memory_dir)) else str(path)
+        try:
+            rel = str(path.relative_to(memory_dir))
+        except ValueError:
+            rel = str(path)
         doc = MemoryDoc(
             doc_id=doc_id_for(str(path)),
             abs_path=str(path),

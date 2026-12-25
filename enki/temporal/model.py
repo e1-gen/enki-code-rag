@@ -31,12 +31,19 @@ def ingest_commits(conn: sqlite3.Connection, repo_path: str, repo_id: str) -> in
             ["git", "-C", repo_path, "rev-list", "--topo-order", "--first-parent", "HEAD"],
             capture_output=True, text=True, timeout=60, check=True,
         )
-    except (subprocess.CalledProcessError, OSError, TimeoutError):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, TimeoutError):
         return 0
     shas = [s for s in proc.stdout.splitlines() if s]
     if not shas:
         return 0
     branch = "HEAD"
+    try:
+        branch = subprocess.run(
+            ["git", "-C", repo_path, "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, timeout=10, check=True,
+        ).stdout.strip() or "HEAD"
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, TimeoutError):
+        pass
     author_times: dict[str, str] = {}
     try:
         fmt = subprocess.run(
@@ -47,7 +54,7 @@ def ingest_commits(conn: sqlite3.Connection, repo_path: str, repo_id: str) -> in
             parts = line.split(" ")
             if len(parts) == 2:
                 author_times[parts[0]] = parts[1]
-    except (subprocess.CalledProcessError, OSError, TimeoutError):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, TimeoutError):
         pass
     topo = {sha: i for i, sha in enumerate(shas)}
     conn.executemany(
@@ -164,7 +171,7 @@ def check_claim_staleness(
 ) -> StalenessReport:
     """Check whether a memory claim referencing symbol_name still matches current code.
 
-    Rule (ARCHITECTURE.md §31): memory asserting about a symbol is STALE if the
+    Rule: memory asserting about a symbol is STALE if the
     symbol vanished from the current view; never delete the memory, mark it.
     """
     rows = conn.execute(

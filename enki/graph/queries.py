@@ -37,7 +37,7 @@ class GraphQueries:
         limit: int = 50,
         at_commit: str | None = None,
     ) -> list[dict[str, object]]:
-        ets = list(edge_types) if edge_types is not None else list(_EDGE_BY_DIR[direction])
+        ets = list(edge_types) if edge_types else list(_EDGE_BY_DIR.get(direction, _EDGE_BY_DIR["out"]))
         placeholders = ",".join("?" * len(ets))
         if direction == "out":
             sql = (
@@ -78,10 +78,10 @@ class GraphQueries:
         direction: str,
         max_depth: int,
         max_nodes: int,
-    ) -> list[tuple[str, str, int]]:
-        """BFS over edge table. Returns [(node_id, via_edge, depth)]."""
+    ) -> list[tuple[str, str, int, str]]:
+        """BFS over edge table. Returns [(node_id, via_edge, depth, edge_id)]."""
         visited: set[str] = {entry}
-        out: list[tuple[str, str, int]] = []
+        out: list[tuple[str, str, int, str]] = []
         queue: deque[tuple[str, int]] = deque([(entry, 0)])
         ets = edge_types or list(_EDGE_BY_DIR[direction])
         placeholders = ",".join("?" * len(ets))
@@ -92,7 +92,7 @@ class GraphQueries:
             if depth >= max_depth:
                 continue
             rows = self.store._conn.execute(
-                f"SELECT e.{other} AS nid, e.edge_type FROM edges e "
+                f"SELECT e.{other} AS nid, e.edge_type, e.edge_id FROM edges e "
                 f"WHERE e.{col} = ? AND e.edge_type IN ({placeholders}) "
                 f"AND e.valid_to_commit IS NULL LIMIT 200",
                 [cur, *[e.value for e in ets]],
@@ -102,7 +102,7 @@ class GraphQueries:
                 if nid in visited:
                     continue
                 visited.add(nid)
-                out.append((nid, r[1], depth + 1))
+                out.append((nid, r[1], depth + 1, r[2]))
                 if len(out) >= max_nodes:
                     return out
                 queue.append((nid, depth + 1))
@@ -120,14 +120,15 @@ class GraphQueries:
         found = self._bfs(node_id, list(edge_types) if edge_types else [], direction, max_depth, max_nodes)
         if at_commit is not None:
 
+            repo_id = self._repo_of(node_id)
             found = [
-                (nid, via, depth)
-                for nid, via, depth in found
-                if self._edge_active_at(nid, via, at_commit)
+                (nid, via, depth, eid)
+                for nid, via, depth, eid in found
+                if self._edge_active_at(eid, repo_id, at_commit)
             ]
         by_id = {n.node_id: n for n in self.store.iter_nodes(self._repo_of(node_id))} if found else {}
         out: list[dict[str, object]] = []
-        for nid, via, depth in found:
+        for nid, via, depth, _eid in found:
             n = by_id.get(nid)
             out.append(
                 {
@@ -141,17 +142,10 @@ class GraphQueries:
             )
         return out
 
-    def _edge_active_at(self, node_id: str, edge_type: str, commit: str) -> bool:
+    def _edge_active_at(self, edge_id: str, repo_id: str, commit: str) -> bool:
         from enki.temporal.model import active_at
 
-        row = self.store._conn.execute(
-            "SELECT edge_id, repo_id FROM edges WHERE (src_node_id = ? OR dst_node_id = ?) "
-            "AND edge_type = ? LIMIT 1",
-            (node_id, node_id, edge_type),
-        ).fetchone()
-        if row is None:
-            return False
-        return active_at(self.store._conn, row[1], commit, "edges", row[0])
+        return active_at(self.store._conn, repo_id, commit, "edges", edge_id)
 
     def _repo_of(self, node_id: str) -> str:
         row = self.store._conn.execute(
@@ -168,32 +162,35 @@ class GraphQueries:
         edge_types: Iterable[EdgeType] | None = None,
         max_depth: int = 6,
     ) -> list[dict[str, object]]:
-        """Shortest path a->b via BFS parent tracking."""
+        """Shortest path a->b via depth-bounded BFS parent tracking."""
         ets = list(edge_types) if edge_types is not None else list(_EDGE_BY_DIR["out"])
-        placeholders = ",".join("?" * len(ets))
+        if not ets:
+            ets = list(_EDGE_BY_DIR["out"])
         parent: dict[str, tuple[str, str]] = {}
-        queue: deque[str] = deque([a])
+        queue: deque[tuple[str, int]] = deque([(a, 0)])
         visited: set[str] = {a}
-        while queue:
-            cur = queue.popleft()
-            if cur == b:
-                break
-            rows = self.store._conn.execute(
-                f"SELECT e.dst_node_id AS nid, e.edge_type FROM edges e "
-                f"WHERE e.src_node_id = ? AND e.edge_type IN ({placeholders}) "
-                f"AND e.valid_to_commit IS NULL LIMIT 300",
-                [cur, *[e.value for e in ets]],
-            ).fetchall()
-            for r in rows:
-                nid = r[0]
-                if nid in visited:
+        if a != b:
+            placeholders = ",".join("?" * len(ets))
+            while queue:
+                cur, depth = queue.popleft()
+                if cur == b or depth >= max_depth:
                     continue
-                visited.add(nid)
-                parent[nid] = (cur, r[1])
-                if len(visited) > 2000:
-                    return []
-                queue.append(nid)
-        if b not in parent:
+                rows = self.store._conn.execute(
+                    f"SELECT e.dst_node_id AS nid, e.edge_type FROM edges e "
+                    f"WHERE e.src_node_id = ? AND e.edge_type IN ({placeholders}) "
+                    f"AND e.valid_to_commit IS NULL LIMIT 300",
+                    [cur, *[e.value for e in ets]],
+                ).fetchall()
+                for r in rows:
+                    nid = r[0]
+                    if nid in visited:
+                        continue
+                    visited.add(nid)
+                    parent[nid] = (cur, r[1])
+                    if len(visited) > 2000:
+                        return []
+                    queue.append((nid, depth + 1))
+        if b not in parent and a != b:
             return []
         path: list[dict[str, object]] = []
         cur = b
@@ -230,7 +227,7 @@ class GraphQueries:
         found = impacted + deps
         by_id = {n.node_id: n for n in self.store.iter_nodes(self._repo_of(node_id))} if found else {}
         out: list[dict[str, object]] = []
-        for nid, via, depth in found:
+        for nid, via, depth, _eid in found:
             n = by_id.get(nid)
             out.append(
                 {

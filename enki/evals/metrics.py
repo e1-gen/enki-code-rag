@@ -31,10 +31,12 @@ def evaluate_ranking(
     """queries: [{query, ground_truth: [unit_ids...]}]; retriever(query) -> [{unit_id,...}]."""
     result = MetricResult()
     rr_sum = 0.0
+    evaluated = 0
     for q in queries:
         truth = {str(t) for t in cast(list[Any], q["ground_truth"])}
         if not truth:
             continue
+        evaluated += 1
         hits = retriever(str(q["query"]))  # type: ignore[operator]
         ranked = [str(h["unit_id"]) for h in cast(list[Any], hits)]
         rel = [1.0 if uid in truth else 0.0 for uid in ranked]
@@ -54,7 +56,7 @@ def evaluate_ranking(
                 rr_sum += 1.0 / (i + 1)
                 break
 
-    n = len(queries)
+    n = evaluated
     if n:
         for k in ks:
             result.hit_rate_at_k[k] /= n

@@ -1,4 +1,4 @@
-"""MCP server (docs/MCP.md). understand_task = high-level entry; primitives below.
+"""MCP server. understand_task = high-level entry; primitives below.
 
 Errors: NOT_INDEXED / STALE_INDEX / AMBIGUOUS / NO_EVIDENCE / BUDGET_EXCEEDED.
 """
@@ -8,13 +8,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+try:  # mcp >= 2.0
+    from mcp.server.mcpserver import MCPServer
+except ImportError:  # mcp 1.x
+    from mcp.server.fastmcp import FastMCP as MCPServer
 
 from enki.graph.build import repo_context
 from enki.graph.queries import GraphQueries
 from enki.graph.store import GraphStore
-
-DEFAULT_DB = "~/.enki/rig.db"
 
 
 def _store_for(repo_path: str) -> tuple[GraphStore, str]:
@@ -105,7 +106,7 @@ def create_server() -> MCPServer:
     def lexical_search(query: str, repo: str = ".", k: int = 10) -> list[dict[str, object]]:
         store, _, _, bm25 = _lazy_retrieval({"repo": repo})
         try:
-            return bm25.search(query, limit=k)  # type: ignore[no-any-return]
+            return bm25.search(query, limit=k)
         finally:
             store.close()
 
@@ -331,7 +332,7 @@ def create_server() -> MCPServer:
 
     @mcp.tool()
     def understand_task(task: str, repo: str = ".", budget: int = 1500) -> dict[str, object]:
-        """High-level entry: context package + evidence + unknowns (RETRIEVAL.md §6)."""
+        """High-level entry: context package + evidence + unknowns."""
         return build_context(task, repo, budget)
 
     return mcp

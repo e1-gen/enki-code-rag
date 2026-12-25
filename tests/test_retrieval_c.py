@@ -244,18 +244,16 @@ def test_oversized_symbol_continuation_chunks(tmp_path) -> None:
     bm25 = Bm25Index(store._conn)
     emb = FakeEmbedder()
     vectors = VectorStore(store._conn, dim=emb.dim)
+    import shutil
+
     from enki.graph.build import build_units
 
-    repo2 = RepoContext(repo_id="r1", path=FIX, branch="b", commit_sha="c1")
-    # write source so build_units can read it
-    src_path = FIX / "m.py"
-    existed = src_path.exists()
-    src_path.write_bytes(source)
-    try:
-        build_units(store, repo2, bm25, vectors, emb)
-    finally:
-        if not existed:
-            src_path.unlink()
+    repo_dir = tmp_path / "repo"
+    shutil.copytree(FIX, repo_dir)
+    repo2 = RepoContext(repo_id="r1", path=repo_dir, branch="b", commit_sha="c1")
+    # write source into an isolated repo copy (never mutate fixtures)
+    (repo_dir / "m.py").write_bytes(source)
+    build_units(store, repo2, bm25, vectors, emb)
     n_vectors = vectors.count()
     assert n_vectors == 1 + len(unit.chunk_embeds)  # main + continuations
 

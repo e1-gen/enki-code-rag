@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 MEMORY_DB_DEFAULT = Path.home() / ".enki" / "memory.db"
 
 
+def memory_db_default() -> Path:
+    """Default DB path; ENKI_MEMORY_DB allows hermetic/test overrides."""
+    override = os.environ.get("ENKI_MEMORY_DB")
+    return Path(override).expanduser() if override else MEMORY_DB_DEFAULT
+
+
 class MemoryIndex:
     def __init__(self, db_path: str | Path | None = None) -> None:
-        self.db_path = Path(db_path) if db_path else MEMORY_DB_DEFAULT
+        self.db_path = Path(db_path).expanduser() if db_path else memory_db_default()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path))
         self._conn.row_factory = sqlite3.Row
@@ -89,5 +97,5 @@ class MemoryIndex:
         self._conn.execute("DELETE FROM memory_links")
         self._conn.execute("DELETE FROM memory_docs")
         self._conn.commit()
-        indexed_at = __import__("time").strftime("%Y-%m-%dT%H:%M:%SZ", __import__("time").gmtime())
+        indexed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         return scan_memory_dir(memory_dir, self._conn, indexed_at, extra_dirs)

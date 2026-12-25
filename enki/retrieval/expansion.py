@@ -1,4 +1,4 @@
-"""Bounded graph expansion (RETRIEVAL.md §4). Ranks by edge type, depth, confidence."""
+"""Bounded graph expansion. Ranks by edge type, depth, confidence."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any, cast
 from enki.core.models import EdgeType
 from enki.graph.queries import GraphQueries
 
-# per query class: edge types + max depth (RETRIEVAL.md §4 defaults)
+# per query class: edge types + max depth
 _CLASS_POLICY: dict[str, dict[str, object]] = {
     "EXACT_SYMBOL": {"edge_types": [EdgeType.CALLS, EdgeType.CONTAINS], "max_depth": 2},
     "ARCHITECTURAL_CONCEPT": {

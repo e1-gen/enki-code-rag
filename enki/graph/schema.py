@@ -1,6 +1,7 @@
 """RIG schema DDL (SQLite WAL). Derived store — always rebuildable."""
 
 import sqlite3
+from datetime import datetime, timezone
 
 SCHEMA_VERSION = 1
 
@@ -83,6 +84,6 @@ def create_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(DDL)
     conn.execute(
         "INSERT OR IGNORE INTO schema_meta (version, created_at) VALUES (?, ?)",
-        (SCHEMA_VERSION, __import__("datetime").datetime.utcnow().isoformat()),
+        (SCHEMA_VERSION, datetime.now(timezone.utc).isoformat()),
     )
     conn.commit()

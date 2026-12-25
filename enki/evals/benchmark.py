@@ -1,6 +1,6 @@
 """Phase J benchmark: baselines A-G vs FULL ENKI on identical tasks.
 
-Baselines (ARCHITECTURE.md §68) — simulated retrievers over the same index:
+Baselines — simulated retrievers over the same index:
 A raw agent   (filesystem/grep) -> simulated as: random file scan + exact name grep
 B repo map    -> top symbols by fqname prefix + file outline
 C BM25        -> bm25 channel only

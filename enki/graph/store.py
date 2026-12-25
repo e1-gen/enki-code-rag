@@ -77,10 +77,11 @@ class GraphStore:
         row = self._conn.execute("SELECT * FROM nodes WHERE node_id = ?", (node_id,)).fetchone()
         return self._row_to_node(row) if row else None
 
-    def iter_nodes(self, repo_id: str) -> Iterator[Node]:
-        for row in self._conn.execute(
-            "SELECT * FROM nodes WHERE repo_id = ?", (repo_id,)
-        ):
+    def iter_nodes(self, repo_id: str, include_closed: bool = False) -> Iterator[Node]:
+        sql = "SELECT * FROM nodes WHERE repo_id = ?"
+        if not include_closed:
+            sql += " AND valid_to_commit IS NULL"
+        for row in self._conn.execute(sql, (repo_id,)):
             yield self._row_to_node(row)
 
     def count_nodes(self, repo_id: str) -> int:
@@ -145,12 +146,13 @@ class GraphStore:
         sql = (
             "SELECT n.node_id, n.name, n.fqname, n.kind, n.language, n.file_path, "
             "       n.span, n.signature_hash, n.valid_from_commit "
-            "FROM nodes n WHERE n.fqname = ? AND n.valid_to_commit IS NULL LIMIT ?"
+            "FROM nodes n WHERE n.fqname = ? AND n.valid_to_commit IS NULL"
         )
         params: list[object] = [fqname]
         if repo_id:
-            sql = sql.replace("WHERE n.fqname = ?", "WHERE n.fqname = ? AND n.repo_id = ?")
+            sql += " AND n.repo_id = ?"
             params.append(repo_id)
+        sql += " LIMIT ?"
         params.append(limit)
         rows = self._conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
@@ -265,6 +267,8 @@ class GraphStore:
             attrs=json.loads(row["attrs"]) if row["attrs"] else {},
             valid_from_commit=row["valid_from_commit"] or "",
             valid_to_commit=row["valid_to_commit"],
+            observed_at=row["observed_at"] or "",
+            indexed_at=row["indexed_at"] or "",
         )
 
 

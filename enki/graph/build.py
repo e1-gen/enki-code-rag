@@ -71,7 +71,7 @@ def _git_head(repo_path: Path) -> tuple[str, str]:
         ).stdout.strip()
         if sha:
             return branch, sha
-    except (subprocess.CalledProcessError, OSError, TimeoutError):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, TimeoutError):
         return "WORKING_TREE", "WORKING_TREE"
     return "WORKING_TREE", "WORKING_TREE"
 
@@ -241,6 +241,11 @@ class IndexBuilder:
         self._all_node_ids = {
             n.node_id for nodes in self._file_nodes.values() for n in nodes
         }
+        if self.store.count_nodes(self.repo.repo_id) == 0:
+            # edges-only on an empty DB must still leave a consistent store
+            for nodes in self._file_nodes.values():
+                for n in nodes:
+                    self.store.upsert_node(n)
         self._edge_buffer: list[tuple[object, ...]] = []
         self._node_buffer: list[Node] = []
         print(
@@ -315,14 +320,14 @@ class IndexBuilder:
             )
             for s in ef.symbols
         ]
-        if nodes:
-            nodes.append(
-                self._node(
-                    kind=NodeKind.FILE, name=file_rel, fqname=file_rel,
-                    language=ef.language, file_rel=file_rel,
-                    span=Span(1, 0, 1, 0), signature_hash="",
-                )
+        # Every parsed file gets a FILE node, even if it has no symbols.
+        nodes.append(
+            self._node(
+                kind=NodeKind.FILE, name=file_rel, fqname=file_rel,
+                language=ef.language, file_rel=file_rel,
+                span=Span(1, 0, 1, 0), signature_hash="",
             )
+        )
         return nodes
 
     # -- phase 2: edges -------------------------------------------------------
@@ -349,8 +354,10 @@ class IndexBuilder:
                         extractor=ef.language,
                     )
                 if s.parent_fqname:
-                    parent = self._find_node(file_rel, s.parent_fqname, NodeKind.CLASS)
-                    if parent is not None:
+                    parent = self._find_node(file_rel, s.parent_fqname, None)
+                    if parent is not None and parent.kind in (
+                        NodeKind.CLASS, NodeKind.STRUCT, NodeKind.TYPE, NodeKind.NAMESPACE
+                    ):
                         self._add_edge(
                             parent, n, EdgeType.CONTAINS, file_rel, s.span,
                             method="ts-contains", ptype=ProvenanceType.EXTRACTED, conf=1.0,
@@ -379,6 +386,8 @@ class IndexBuilder:
                 self._build_call_edge(file_rel, ef.language, call)
 
         # OVERRIDES: same-file class method overriding base class method (RESOLVED)
+        if getattr(self, "_edge_buffer", None) is not None and self._edge_buffer:
+            self._flush_buffers()
         self._build_overrides()
 
     def _build_import_edge(self, file_rel: str, language: str, imp: ImportIR) -> None:
@@ -386,32 +395,40 @@ class IndexBuilder:
         if src is None:
             return
         if imp.module.endswith(".py"):
-            dst = self._file_node(imp.module) or self._global_file_node(imp.module)
-            if dst is not None:
-                self._add_edge(
-                    src, dst, EdgeType.IMPORTS, file_rel, imp.span,
-                    method="ts-import", ptype=ProvenanceType.RESOLVED, conf=0.95,
-                    extractor=language,
-                )
-                return
-        if True:
-            stub = self._node(
-                kind=NodeKind.MODULE, name=imp.module, fqname=imp.module,
-                language=language, file_rel="<external>", span=Span(0, 0, 0, 0),
-                signature_hash="", id_commit="external",
-            )
-            if not self.store.node_exists(stub.node_id):
-                if getattr(self, "_node_buffer", None) is not None:
-                    self._node_buffer.append(stub)
-                    if len(self._node_buffer) >= 20000:
-                        self._flush_buffers()
-                else:
-                    self.store.upsert_node(stub)
-            self._add_edge(
-                src, stub, EdgeType.IMPORTS, file_rel, imp.span,
-                method="ts-import", ptype=ProvenanceType.EXTRACTED, conf=0.7,
-                extractor=language,
-            )
+            candidates = [imp.module]
+            if imp.module.endswith("/__init__.py"):
+                pkg = imp.module[: -len("/__init__.py")]
+                candidates.append(f"{pkg}.py")
+            else:
+                candidates.append(imp.module[:-3] + "/__init__.py")
+            for candidate in candidates:
+                dst = self._file_node(candidate) or self._global_file_node(candidate)
+                if dst is not None:
+                    self._add_edge(
+                        src, dst, EdgeType.IMPORTS, file_rel, imp.span,
+                        method="ts-import", ptype=ProvenanceType.RESOLVED, conf=0.95,
+                        extractor=language,
+                    )
+                    return
+        stub = self._node(
+            kind=NodeKind.MODULE, name=imp.module, fqname=imp.module,
+            language=language, file_rel="<external>", span=Span(0, 0, 0, 0),
+            signature_hash="", id_commit="external",
+        )
+        if getattr(self, "_all_node_ids", None) is not None:
+            self._all_node_ids.add(stub.node_id)
+        if not self.store.node_exists(stub.node_id):
+            if getattr(self, "_node_buffer", None) is not None:
+                self._node_buffer.append(stub)
+                if len(self._node_buffer) >= 20000:
+                    self._flush_buffers()
+            else:
+                self.store.upsert_node(stub)
+        self._add_edge(
+            src, stub, EdgeType.IMPORTS, file_rel, imp.span,
+            method="ts-import", ptype=ProvenanceType.EXTRACTED, conf=0.7,
+            extractor=language,
+        )
 
     def _build_include_edge(self, file_rel: str, target: str, is_local: bool, span: Span) -> None:
         src = self._file_node(file_rel)
@@ -436,6 +453,8 @@ class IndexBuilder:
             language="cpp", file_rel="<external>", span=Span(0, 0, 0, 0),
             signature_hash="", id_commit="external",
         )
+        if getattr(self, "_all_node_ids", None) is not None:
+            self._all_node_ids.add(stub.node_id)
         if not self.store.node_exists(stub.node_id):
             if getattr(self, "_node_buffer", None) is not None:
                 self._node_buffer.append(stub)
@@ -486,16 +505,17 @@ class IndexBuilder:
                     continue
                 if not n.file_path or n.file_path == "<external>":
                     continue
-                parent_class = n.fqname.rsplit(".", 1)[0]
+                sep = "::" if "::" in n.fqname else "."
+                parent_class = n.fqname.rsplit(sep, 1)[0]
                 base_class = inherits.get(parent_class)
                 if base_class is None:
                     continue
-                base_node = self._find_node_global(f"{base_class}.{n.name}")
+                base_node = self._find_node_global(f"{base_class}{sep}{n.name}")
                 if base_node is not None and base_node.node_id != n.node_id:
                     self._add_edge(
                         n, base_node, EdgeType.OVERRIDES, n.file_path, n.span,
                         method="ts-overrides", ptype=ProvenanceType.RESOLVED, conf=0.9,
-                        extractor="python",
+                        extractor=n.language,
                     )
 
     def _add_edge(
@@ -737,6 +757,14 @@ def _embed_units(store: GraphStore, vectors: Any, embedder: Any, units: list[Any
         "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('embed_dim', ?)",
         (str(embedder.dim or vectors.dim),),
     )
+    # drop vectors for symbols that no longer exist after a rebuild/update
+    if hasattr(vectors, "all_ids") and hasattr(vectors, "delete"):
+        expected = {u.unit_id for u in units}
+        expected.update(
+            f"{u.unit_id}#{j}" for u in units for j in range(1, len(u.chunk_embeds) + 1)
+        )
+        for stale_id in vectors.all_ids() - expected:
+            vectors.delete(stale_id)
 
 
 def _embed_symbol_batch(vectors: Any, embedder: Any, batch: list[Any]) -> None:

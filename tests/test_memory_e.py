@@ -19,7 +19,7 @@ def memory_dir(tmp_path: Path) -> Path:
     (d / "feedback" / "feedback_no_secrets.md").write_text(
         "---\nname: test rule\ntype: feedback\n---\n"
         "always verify evidence before claiming facts\n"
-        "api_key = sk-abcdef1234567890\n"  # secret value must be redacted
+        "api_key = synthetic-secret-value\n"  # secret value must be redacted
         "never delete without asking\n"
     )
     (d / "project" / "project_demo.md").write_text(
@@ -29,8 +29,8 @@ def memory_dir(tmp_path: Path) -> Path:
     )
     (d / "ref" / "ref_hosts.md").write_text(
         "---\nname: hosts\ntype: ref\n---\n"
-        "server at 198.51.100.42 hosts e1-gen repos\n"
-        "password: hunter2\n"
+        "server at example.org hosts sample repos\n"
+        "password: example-password\n"
     )
     (d / "CLAUDE.md").write_text("# Master\nproducts list\n")
     return d
@@ -43,18 +43,21 @@ def test_parse_frontmatter() -> None:
 
 
 def test_redact_secrets() -> None:
+    tg_value = "123456789" + "0:" + "A" * 30
+    auth_value = "synthetic-auth-value-123456"
+    api_value = "synthetic-api-value-1234567890"
     safe, n = redact_secrets(
-        "token = abc123\napi_key: xyz\npassword=hunter2\nnormal text"
-        "\nTG: " + "123456789" + ":AAH28q" + "X" * 29 + ""
-        "\nX-Auth-Key: 21d4a918fdeb1234567890abcdef"
-        "\nVast.ai API key: 084c3a36fedcba0987654321"
+        "token = synthetic-value\napi_key: synthetic-value-2\npassword=example-pass\nnormal text"
+        f"\nTG: {tg_value}"
+        f"\nX-Auth-Key: {auth_value}"
+        f"\nAPI key: {api_value}"
     )
     assert n >= 6
     assert "[REDACTED]" in safe
-    assert "hunter2" not in safe
-    assert "AAH28q" not in safe
-    assert "21d4a918" not in safe
-    assert "084c3a36" not in safe
+    assert "example-pass" not in safe
+    assert tg_value not in safe
+    assert auth_value not in safe
+    assert api_value not in safe
     assert "normal text" in safe
 
 
@@ -68,8 +71,8 @@ def test_scan_and_index(memory_dir: Path) -> None:
     # secret values must not appear in the derived index
     conn = idx._conn
     bodies = " ".join(r[0] for r in conn.execute("SELECT body FROM memory_docs").fetchall())
-    assert "hunter2" not in bodies
-    assert "sk-abcdef1234567890" not in bodies
+    assert "example-password" not in bodies
+    assert "synthetic-secret-value" not in bodies
     assert "[REDACTED]" in bodies
 
 

@@ -22,12 +22,14 @@ Validated on a live **Chromium-scale C++/Python index**:
 
 ## Quick Start
 
+Requires **Python 3.10+**.
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 
-# Run the full test suite (90 unit & integration tests)
+# Run the full test suite (101 unit & integration tests)
 pytest -q
 
 # Index a repository and query via CLI
@@ -39,7 +41,7 @@ enki --help
 ```text
 enki/          # Core indexer, AST/IR extractors, RIG SQLite store, hybrid RRF, MCP server, secret redactor
 configs/       # Retrieval and fusion configuration presets
-tests/         # 90 pytest unit & integration tests
+tests/         # 101 pytest unit & integration tests
 pyproject.toml # Package metadata, strict mypy & ruff configuration
 ```
 

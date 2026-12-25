@@ -286,27 +286,33 @@ class PythonExtractor(Extractor):
             last = module.split(".")[-1]
             import_map[last] = (target, "")
             import_map[module] = (target, "")
+            # `import utils as u` -> u.helper(...)
+            if len(names) == 1 and names[0] != last:
+                import_map[names[0]] = (target, "")
 
     @staticmethod
     def _resolve_import_target(module: str, file_path: str) -> tuple[str, bool]:
         """Resolve import module to a candidate local repo-relative file path.
 
-        is_local=True only for relative imports ('.'-prefixed); absolute imports
-        are candidates — build verifies file existence before creating edges.
+        Absolute imports are candidates — build verifies file existence before
+        creating edges and also checks package `__init__.py` alternatives.
         """
         is_local = module.startswith(".")
-        parts = [p for p in file_path.split("/")[:-1] if p]
         if is_local:
             depth = len(module) - len(module.lstrip("."))
             mod = module.lstrip(".")
-            if depth > 1:
-                parts = parts[: len(parts) - (depth - 1)]
-            rel = "/".join(parts + ([mod] if mod else []))
-        else:
-            rel = module.replace(".", "/")
-        for candidate in (f"{rel}.py", f"{rel}/__init__.py"):
-            return candidate, is_local
-        return module, is_local
+            parts = [p for p in file_path.split("/")[:-1] if p]
+            up = depth - 1
+            if up > 0:
+                parts = parts[:-up] if up <= len(parts) else []
+            mod_parts = [p for p in mod.split(".") if p]
+            rel = "/".join(parts + mod_parts)
+            if not mod_parts:
+                # `from . import name` -> package __init__ candidate
+                return (f"{rel}/__init__.py" if rel else "__init__.py"), True
+            return f"{rel}.py", True
+        rel = "/".join(p for p in module.split(".") if p)
+        return (f"{rel}.py" if rel else "__init__.py"), False
 
     def _collect_calls(
         self,
@@ -393,18 +399,44 @@ class PythonExtractor(Extractor):
                 return
             obj_name = _text(obj) if obj.type == "identifier" else ""
             attr_name = _text(attr)
-            if obj_name in local_scope:
-                # ClassStatic.method() or module.func()
-                resolved = self._resolve_name(attr_name, container, local_scope, import_map)
-                calls.append(
-                    CallIR(
-                        callee_name=attr_name,
-                        span=_span(node),
-                        container_fqname=container,
-                        confidence_hint=resolved.confidence,
-                        resolved_fqname=resolved.fqname,
+            if obj_name in ("self", "cls") and container:
+                cls_part = container.rsplit(".", 1)[0] if "." in container else container
+                method_fq = f"{cls_part}.{attr_name}"
+                if method_fq in local_scope.values():
+                    calls.append(
+                        CallIR(
+                            callee_name=attr_name,
+                            span=_span(node),
+                            container_fqname=container,
+                            confidence_hint=0.95,
+                            resolved_fqname=method_fq,
+                        )
                     )
-                )
+            elif obj_name in local_scope:
+                # ClassStatic.method() or module.func()
+                class_fq = local_scope[obj_name]
+                class_method = f"{class_fq}.{attr_name}"
+                if class_method in local_scope.values():
+                    calls.append(
+                        CallIR(
+                            callee_name=attr_name,
+                            span=_span(node),
+                            container_fqname=container,
+                            confidence_hint=0.9,
+                            resolved_fqname=class_method,
+                        )
+                    )
+                else:
+                    resolved = self._resolve_name(attr_name, container, local_scope, import_map)
+                    calls.append(
+                        CallIR(
+                            callee_name=attr_name,
+                            span=_span(node),
+                            container_fqname=container,
+                            confidence_hint=resolved.confidence,
+                            resolved_fqname=resolved.fqname,
+                        )
+                    )
             elif obj_name in import_map:
                 target_file, name_in = import_map[obj_name]
                 if name_in == "":

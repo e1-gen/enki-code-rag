@@ -47,13 +47,15 @@ def build_dataset_from_repo(
                 "src": "repo-fact",
             }
         )
-    out_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n")
+    out_path.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n", encoding="utf-8"
+    )
     return len(records)
 
 
 def load_dataset(path: Path) -> list[dict[str, object]]:
     records: list[dict[str, object]] = []
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             records.append(json.loads(line))
     return records
@@ -69,9 +71,8 @@ def resolve_ground_truth(
     Returns (resolved_records, unresolved_fqnames). Records without any
     resolvable ground truth are dropped (no evidence -> no fact).
     """
-    by_fq: dict[str, str] = {}
-    for n in store.iter_nodes(repo_id):
-        by_fq[n.fqname] = n.node_id
+    units = symbol_units(store, repo_id)
+    by_fq: dict[str, str] = {str(u["fqname"]): uid for uid, u in units.items()}
     out: list[dict[str, object]] = []
     unresolved: list[str] = []
     for rec in records:
@@ -82,7 +83,10 @@ def resolve_ground_truth(
         for t in gts:
             t = str(t)
             if len(t) == 40 and all(c in "0123456789abcdef" for c in t):
-                resolved.append(t)
+                if t in units:
+                    resolved.append(t)
+                else:
+                    unresolved.append(t)
             elif t in by_fq:
                 resolved.append(by_fq[t])
             else:

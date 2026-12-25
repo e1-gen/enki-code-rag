@@ -1,4 +1,4 @@
-"""Incremental update engine (ARCHITECTURE.md §11, EXECUTOR_GUIDE Phase H).
+"""Incremental update engine.
 
 git diff old..new -> changed files -> reparse only those -> symbol diff ->
 edge invalidation (valid_to_commit) -> edge reconstruction -> FTS/vector
@@ -35,23 +35,37 @@ def changed_files_between(repo_path: str | Path, old_sha: str, new_sha: str) -> 
             ["git", "-C", str(repo_path), "diff", "--name-status", "-z", old_sha, new_sha],
             capture_output=True, text=True, timeout=60, check=True,
         )
-    except (subprocess.CalledProcessError, OSError, TimeoutError):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, TimeoutError):
         return [], []
     out = proc.stdout
-    # --name-status -z: "M\0path\0A\0path2\0D\0path3\0"
+    # --name-status -z: "M\0path\0A\0path2\0D\0path3\0" (rename: "R100\0old\0new\0")
     tokens = out.split("\0")
     modified: list[str] = []
     deleted: list[str] = []
     i = 0
     while i < len(tokens) - 1:
         status = tokens[i]
+        if not status:
+            i += 1
+            continue
+        code = status[0]
+        if code in ("R", "C"):
+            if i + 2 >= len(tokens):
+                break
+            old_path = tokens[i + 1]
+            new_path = tokens[i + 2]
+            i += 3
+            if code == "R":
+                deleted.append(old_path)
+            modified.append(new_path)
+            continue
         path = tokens[i + 1]
         i += 2
-        if not status or not path:
+        if not path:
             continue
-        if status == "D":
+        if code == "D":
             deleted.append(path)
-        elif status in ("M", "A", "R", "T", "C"):
+        elif code in ("M", "A", "T", "U"):
             modified.append(path)
     return modified, deleted
 
@@ -148,20 +162,40 @@ class IncrementalUpdater:
 
     # -- step 4: units (bm25 + vectors) ---------------------------------------
 
+    def _delete_file_vectors(self, rel: str) -> None:
+        """Delete base + continuation vectors for every known version of a file."""
+        if self.vectors is None:
+            return
+        node_ids = [
+            str(r[0])
+            for r in self.store._conn.execute(
+                "SELECT node_id FROM nodes WHERE file_path = ? AND repo_id = ?",
+                (rel, self.repo.repo_id),
+            ).fetchall()
+        ]
+        if not node_ids:
+            return
+        node_set = set(node_ids)
+        prefixes = tuple(f"{nid}#" for nid in node_ids)
+        if hasattr(self.vectors, "all_ids") and hasattr(self.vectors, "delete"):
+            stale = [
+                uid
+                for uid in self.vectors.all_ids()
+                if uid in node_set or (prefixes and str(uid).startswith(prefixes))
+            ]
+            for uid in stale:
+                self.vectors.delete(uid)
+        else:
+            for nid in node_ids:
+                self.vectors.delete(nid)
+
     def _update_units_for_file(self, rel: str, source: bytes) -> int:
 
         # remove old units for this file
         self.store._conn.execute(
             "DELETE FROM search_units WHERE file_path = ?", (rel,)
         )
-        if self.vectors is not None:
-            unit_ids = self.store._conn.execute(
-                "SELECT unit_id FROM unit_vectors WHERE unit_id IN "
-                "(SELECT node_id FROM nodes WHERE file_path = ?)",
-                (rel,),
-            ).fetchall()
-            for (uid,) in unit_ids:
-                self.vectors.delete(uid)
+        self._delete_file_vectors(rel)
         count = 0
         ext = _extractor_for(Path(rel))
         if ext is None:
@@ -176,6 +210,10 @@ class IncrementalUpdater:
             self.bm25.upsert(unit)
             if self.vectors is not None and self.embedder is not None:
                 self.vectors.upsert(unit.unit_id, self.embedder.embed_one(unit.embed_text))
+                for j, chunk in enumerate(unit.chunk_embeds, start=1):
+                    self.vectors.upsert(
+                        f"{unit.unit_id}#{j}", self.embedder.embed_one(chunk)
+                    )
             count += 1
         return count
 
@@ -190,13 +228,7 @@ class IncrementalUpdater:
         for rel in deleted:
             self._close_removed_nodes(rel, [], new_sha)
             self.store._conn.execute("DELETE FROM search_units WHERE file_path = ?", (rel,))
-            if self.vectors is not None:
-                for (uid,) in self.store._conn.execute(
-                    "SELECT unit_id FROM unit_vectors WHERE unit_id IN "
-                    "(SELECT node_id FROM nodes WHERE file_path = ?)",
-                    (rel,),
-                ).fetchall():
-                    self.vectors.delete(uid)
+            self._delete_file_vectors(rel)
             # close edges from/to deleted file nodes
             node_ids = [
                 r[0]

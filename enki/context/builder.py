@@ -1,4 +1,4 @@
-"""Agentic context builder (RETRIEVAL.md §6-7): token-budgeted context package.
+"""Agentic context builder: token-budgeted context package.
 
 Tiers: T1 symbols/signatures/critical edges/rules -> T2 spans -> T3 tests/configs
 -> T4 history. Greedy pack by value/token within budget.

@@ -1,4 +1,4 @@
-"""Hallucination firewall (ARCHITECTURE.md §33-37): NO EVIDENCE -> NO FACT.
+"""Hallucination firewall: NO EVIDENCE -> NO FACT.
 
 verify_claim: extract factual anchors from a claim, check them against
 indexed facts + current source, classify VERIFIED / SUPPORTED_INFERENCE /

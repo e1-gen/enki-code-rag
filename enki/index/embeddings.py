@@ -9,6 +9,7 @@ import threading
 from collections.abc import Iterable
 
 import numpy as np
+from numpy.typing import NDArray
 
 _DEFAULT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
@@ -19,10 +20,10 @@ class Embedder:
     model_name: str
     dim: int
 
-    def embed(self, texts: Iterable[str]) -> list[np.ndarray]:
+    def embed(self, texts: Iterable[str]) -> list[NDArray[np.float32]]:
         raise NotImplementedError
 
-    def embed_one(self, text: str) -> np.ndarray:
+    def embed_one(self, text: str) -> NDArray[np.float32]:
         return self.embed([text])[0]
 
 
@@ -58,7 +59,7 @@ class FastEmbedProvider(Embedder):
                     )
         return self._model
 
-    def embed(self, texts: Iterable[str]) -> list[np.ndarray]:
+    def embed(self, texts: Iterable[str]) -> list[NDArray[np.float32]]:
         model = self._get_model()
         vecs = [np.asarray(v, dtype=np.float32) for v in model.embed(list(texts))]  # type: ignore[attr-defined]
         if vecs and not self.dim:

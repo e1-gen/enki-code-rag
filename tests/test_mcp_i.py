@@ -134,11 +134,26 @@ def test_build_context_and_understand_task(server, indexed_repo) -> None:
     assert pkg["unknowns"]
 
 
-def test_memory_tools(server) -> None:
+def test_memory_tools(server, tmp_path, monkeypatch) -> None:
+    from enki.memory.routing import MemoryIndex
+
+    mem_dir = tmp_path / "memory"
+    (mem_dir / "feedback").mkdir(parents=True)
+    (mem_dir / "feedback" / "feedback_routing.md").write_text(
+        "---\nname: routing rule\ntype: feedback\n---\n"
+        "enki phase mcp memory routing rule\n",
+        encoding="utf-8",
+    )
+    db = tmp_path / "memory.db"
+    idx = MemoryIndex(db)
+    idx.rebuild(mem_dir)
+    idx.close()
+    monkeypatch.setenv("ENKI_MEMORY_DB", str(db))
+
     fn = _tool_fn(server, "route_memory")
     res = fn("enki phase mcp", 3)
-    assert isinstance(res, list)
-    assert any("project_enki" in str(r.get("rel_path", "")) for r in res)
+    assert isinstance(res, list) and res
+    assert any("feedback_routing" in str(r.get("rel_path", "")) for r in res)
     sm = _tool_fn(server, "search_memory")
     hits = sm("enki phase", 5)
     assert isinstance(hits, list) and hits

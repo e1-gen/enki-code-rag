@@ -1,4 +1,4 @@
-"""ENKI CLI (Phase B): index / rebuild / find-symbol / callers / callees / stats."""
+"""ENKI CLI: index, graph queries, retrieval, grounding, memory, temporal, evals."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
-from enki.core.models import NodeKind
+from enki.core.models import EdgeType, NodeKind
 from enki.graph.build import build_index, default_db_path, repo_context
 from enki.graph.store import GraphStore
 
@@ -23,14 +23,15 @@ def _open_store(repo_path: str, db_path: str | None) -> tuple[GraphStore, Path]:
 def cmd_index(args: argparse.Namespace) -> int:
     repo = repo_context(args.repo)
     store, db = _open_store(args.repo, args.db)
-    skip = tuple(d for d in args.skip_dirs.split(",") if d) if args.skip_dirs else ()
-    if args.edges_only:
+    skip_raw = getattr(args, "skip_dirs", "")
+    skip = tuple(d for d in str(skip_raw).split(",") if d) if skip_raw else ()
+    if getattr(args, "edges_only", False):
         from enki.graph.build import IndexBuilder
 
         print("edges-only mode: re-extract (no DB writes) + rebuild edges")
         builder = IndexBuilder(store, repo, extra_skip=skip)
         t0 = time.monotonic()
-        builder.build_edges_parallel(processes=args.processes)
+        builder.build_edges_parallel(processes=getattr(args, "processes", 1))
         store._conn.commit()
         stats = builder.stats
         elapsed = time.monotonic() - t0
@@ -38,9 +39,9 @@ def cmd_index(args: argparse.Namespace) -> int:
             f"edges built in {elapsed:.2f}s: {stats.edges} edges "
             f"(parsed={stats.files_parsed} errors={stats.errors})"
         )
-    elif not args.units_only:
+    elif not getattr(args, "units_only", False):
         t0 = time.monotonic()
-        stats = build_index(store, repo, skip_dirs=skip, processes=args.processes)
+        stats = build_index(store, repo, skip_dirs=skip, processes=getattr(args, "processes", 1))
         elapsed = time.monotonic() - t0
         print(
             f"indexed {repo.path} @ {repo.commit_sha[:12]} ({repo.branch}) "
@@ -107,7 +108,10 @@ def _print_symbol(row: dict[str, object]) -> None:
 
 def cmd_find_symbol(args: argparse.Namespace) -> int:
     store, _ = _open_store(args.repo, args.db)
-    rows = store.find_symbols(args.name, repo_id=repo_context(args.repo).repo_id)
+    repo_id = repo_context(args.repo).repo_id
+    rows = store.find_symbols(args.name, repo_id=repo_id) or store.find_by_fqname(
+        args.name, repo_id=repo_id
+    )
     if not rows:
         print(f"no symbol found for {args.name!r}")
         store.close()
@@ -132,7 +136,7 @@ def cmd_search(args: argparse.Namespace) -> int:
 
 
 def _resolve_symbol(store: GraphStore, repo_id: str, name: str) -> dict[str, object] | None:
-    rows = store.find_symbols(name, repo_id=repo_id)
+    rows = store.find_symbols(name, repo_id=repo_id) or store.find_by_fqname(name, repo_id=repo_id)
     if not rows:
         return None
     if len(rows) > 1:
@@ -191,9 +195,10 @@ def cmd_stats(args: argparse.Namespace) -> int:
     print(f"db: {db} ({db.stat().st_size // 1024} KiB)")
     print(f"nodes: {store.count_nodes(repo_id)}")
     print(f"edges: {store.count_edges(repo_id)}")
-    for et in ("DEFINES", "CONTAINS", "IMPORTS", "INCLUDES", "CALLS", "INHERITS", "OVERRIDES"):
-        n = len(store.edges_of_type(__import__("enki.core.models", fromlist=["EdgeType"]).EdgeType(et), repo_id))
-        print(f"  {et}: {n}")
+    for et in EdgeType:
+        if et.value in ("DEFINES", "CONTAINS", "IMPORTS", "INCLUDES", "CALLS", "INHERITS", "OVERRIDES"):
+            n = len(store.edges_of_type(et, repo_id))
+            print(f"  {et.value}: {n}")
     store.close()
     return 0
 
@@ -285,6 +290,9 @@ def cmd_eval_retrieval(args: argparse.Namespace) -> int:
     from enki.evals.metrics import evaluate_ranking
     from enki.retrieval.search import HybridSearcher
 
+    if not args.generate and not args.dataset:
+        print("error: --dataset is required unless --generate is used", file=sys.stderr)
+        return 2
     store, repo_id, bm25, vectors, embedder, config = _retrieval_stack(args)
     searcher = HybridSearcher(store, bm25, vectors, embedder, repo_id, config=config)
 
@@ -393,7 +401,7 @@ def cmd_memory_index(args: argparse.Namespace) -> int:
     from enki.memory.routing import MemoryIndex
 
     idx = MemoryIndex(args.db_path)
-    stats = idx.rebuild(Path(args.memory_dir))
+    stats = idx.rebuild(Path(args.memory_dir).expanduser())
     print(
         f"memory index: docs={stats['docs']} links={stats['links']} "
         f"secret_hits={stats['secret_hits']} errors={stats['errors']}"
@@ -600,8 +608,12 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     return 0
 
 
+def memory_dir_default() -> str:
+    return str(Path.home() / ".enki" / "memory")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="enki", description="ENKI code intelligence (Phase B)")
+    parser = argparse.ArgumentParser(prog="enki", description="ENKI code intelligence")
     parser.add_argument("--repo", default=".", help="repository path (default: cwd)")
     parser.add_argument("--db", default=None, help="RIG db path (default: <repo>/.enki/rig.db)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -621,6 +633,10 @@ def main(argv: list[str] | None = None) -> int:
     p_rebuild.add_argument("--from-scratch", action="store_true", required=True)
     p_rebuild.add_argument("--no-units", action="store_true")
     p_rebuild.add_argument("--no-vectors", action="store_true")
+    p_rebuild.add_argument("--skip-dirs", default="")
+    p_rebuild.add_argument("--processes", type=int, default=1)
+    p_rebuild.add_argument("--embed-model", default="sentence-transformers/all-MiniLM-L6-v2")
+    p_rebuild.add_argument("--embed-cuda", action="store_true")
     p_rebuild.add_argument("--embed-cache", default=None)
     p_rebuild.set_defaults(func=cmd_rebuild)
 
@@ -675,7 +691,7 @@ def main(argv: list[str] | None = None) -> int:
     p_impact.set_defaults(func=cmd_impact)
 
     p_mem = sub.add_parser("memory-index", help="build derived memory index from markdown")
-    p_mem.add_argument("--memory-dir", default="/workspace/project")
+    p_mem.add_argument("--memory-dir", default=memory_dir_default(), help="memory markdown dir (default: ~/.enki/memory)")
     p_mem.add_argument("--db-path", default=None)
     p_mem.set_defaults(func=cmd_memory_index)
 

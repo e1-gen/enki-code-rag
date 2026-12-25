@@ -1,4 +1,4 @@
-"""Adversarial hallucination benchmark suite (ARCHITECTURE.md §67).
+"""Adversarial hallucination benchmark suite.
 
 Cases: nonexistent file/function/class, fake dependency/caller, deleted/
 renamed symbol, stale docs/memory, fake build target, mixed subsystems.

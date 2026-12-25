@@ -61,6 +61,23 @@ _CODE_SEPARATORS = (
 )
 
 
+def _hard_split(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
+    """Char-level split with guaranteed forward progress and bounded chunks."""
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be > 0")
+    overlap = max(0, min(chunk_overlap, chunk_size - 1))
+    out: list[str] = []
+    start = 0
+    n = len(text)
+    while start < n:
+        end = min(start + chunk_size, n)
+        out.append(text[start:end])
+        if end >= n:
+            break
+        start = end - overlap
+    return out
+
+
 def recursive_code_split(
     text: str,
     chunk_size: int = MAX_EMBED_CHARS,
@@ -72,6 +89,8 @@ def recursive_code_split(
     Splits at \nclass/\ndef/\nfunction... first; falls back to coarser
     separators only when a single construct still exceeds chunk_size.
     """
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be > 0")
     if len(text) <= chunk_size:
         return [text]
 
@@ -81,22 +100,17 @@ def recursive_code_split(
         if len(text) <= chunk_size:
             return [text]
         if not seps:
-            # hard fallback: char-level
-            out: list[str] = []
-            start = 0
-            while start < len(text):
-                end = min(start + chunk_size, len(text))
-                out.append(text[start:end])
-                start = end - chunk_overlap
-            return out
+            return _hard_split(text, chunk_size, chunk_overlap)
         sep = seps[0]
-        parts = text.split(sep) if sep else list(text)
+        if sep == "":
+            return _hard_split(text, chunk_size, chunk_overlap)
+        parts = text.split(sep)
         if len(parts) == 1:
             return _split(text, seps[1:])
         chunks: list[str] = []
         current = ""
         for part in parts:
-            piece = (current + sep + part) if current and sep else part
+            piece = (current + sep + part) if current else part
             if len(piece) <= chunk_size:
                 current = piece
             else:
@@ -105,7 +119,7 @@ def recursive_code_split(
                     # overlap: tail of the previous chunk
                     overlap_start = max(0, len(current) - chunk_overlap)
                     current = current[overlap_start:]
-                sub = _split(part, seps[1:]) if len(part) > chunk_size else part
+                sub = _split(part, seps[1:]) if len(part) > chunk_size else [part]
                 for s in sub:
                     if current and len(current) + len(sep) + len(s) <= chunk_size:
                         current = current + sep + s
@@ -141,23 +155,52 @@ def build_unit(node: Node, source_lines: list[str]) -> SearchUnit | None:
         return None
 
     header = lines[0].strip()
-    docstring: list[str] = []
+    docstring: str = ""
     body: list[str] = []
-    for ln in lines[1:]:
-        s = ln.strip()
-        if not docstring and s.startswith(('"""', "'''", '"', "'")):
-            docstring.append(s.strip('"\''))
-            continue
-        if docstring and s.endswith('"""') or (docstring and s.endswith("'''")):
-            docstring.append(s.strip('"\''))
-            break
-        body.append(ln)
+
+    # Extract a leading docstring after the signature line, keeping all body
+    # lines that follow it (multi-line docstrings used to drop the tail).
+    j = 1
+    while j < len(lines) and not lines[j].strip():
+        j += 1
+    if j < len(lines):
+        first = lines[j].strip()
+        quote = next((q for q in ('"""', "'''", '"', "'") if first.startswith(q)), None)
+        if quote is not None:
+            content = first[len(quote):]
+            if quote in content:
+                docstring = content.split(quote, 1)[0].strip()
+                body = lines[1:j] + lines[j + 1:]
+            elif len(quote) == 1:
+                body = lines[1:]
+            else:
+                parts = [content]
+                k = j + 1
+                found = False
+                while k < len(lines):
+                    line = lines[k]
+                    if quote in line:
+                        parts.append(line.split(quote, 1)[0])
+                        k += 1
+                        found = True
+                        break
+                    parts.append(line)
+                    k += 1
+                if found:
+                    docstring = "\n".join(parts).strip()
+                    body = lines[1:j] + lines[k:]
+                else:
+                    body = lines[1:]
+        else:
+            body = lines[1:]
+    else:
+        body = lines[1:]
 
     # FULL symbol text — never truncated (BM25 + embed share the same body)
-    bm25_parts = [node.name, node.fqname, header, " ".join(docstring), "\n".join(body)]
+    bm25_parts = [node.name, node.fqname, header, docstring, "\n".join(body)]
     bm25_text = "\n".join(p for p in bm25_parts if p)
 
-    embed_parts = [node.name, header, " ".join(docstring), "\n".join(body)]
+    embed_parts = [node.name, header, docstring, "\n".join(body)]
     full_embed = "\n".join(p for p in embed_parts if p)
 
     # oversized symbol: first chunk + continuation chunks covering the ENTIRE
@@ -191,5 +234,8 @@ def build_unit(node: Node, source_lines: list[str]) -> SearchUnit | None:
 def _split_continuations(name: str, full_embed: str, max_chars: int) -> tuple[str, ...]:
     """Continuation chunks via recursive code splitter (AST boundaries)."""
     rest = full_embed[max_chars:]
-    chunks = recursive_code_split(rest, chunk_size=max_chars, chunk_overlap=300)
-    return tuple(f"{name}\n[continuation]\n" + c for c in chunks if c.strip())
+    prefix = f"{name}\n[continuation]\n"
+    budget = max(1, max_chars - len(prefix))
+    overlap = min(300, max(0, budget - 1))
+    chunks = recursive_code_split(rest, chunk_size=budget, chunk_overlap=overlap)
+    return tuple(prefix + c for c in chunks if c.strip())
